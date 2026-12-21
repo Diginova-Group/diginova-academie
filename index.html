@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DIGINOVA ACADÉMIE</title>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#10294f;--paper:#f5f7fb;--card:#fff;--line:#d9e0ec;--accent:#e8731a;--muted:#5b6b86;--ok:#1b7f4b;--bad:#b3261e}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.55 Sora,system-ui,sans-serif;background:var(--paper);color:var(--ink)}
+h1,h2,h3{line-height:1.2;margin:0 0 .5rem}
+.auth{min-height:100vh;display:grid;place-items:center;padding:1rem}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1.75rem;width:100%;max-width:400px}
+.brand{font-weight:700;font-size:1.5rem;letter-spacing:-.02em}
+.brand b{color:var(--accent)}
+label{display:block;font-size:.875rem;margin:.9rem 0 .25rem}
+input,select{width:100%;padding:.65rem .75rem;border:1px solid var(--line);border-radius:6px;font:inherit;background:#fff;color:var(--ink)}
+button{font:inherit;font-weight:600;border:0;border-radius:6px;padding:.65rem 1rem;cursor:pointer;background:var(--ink);color:#fff}
+button.main{background:var(--accent);width:100%;margin-top:1.1rem}
+button.link{background:none;color:var(--ink);text-decoration:underline;padding:.25rem 0;font-weight:400}
+button.small{padding:.4rem .75rem}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.msg{margin:.9rem 0 0;font-size:.9rem;color:var(--bad)}
+.msg.ok{color:var(--ok)}
+header{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.9rem 1.25rem;background:var(--ink);color:#fff}
+header .who{font-size:.875rem;text-align:right}
+header button{background:#fff;color:var(--ink)}
+.page{max-width:860px;margin:0 auto;padding:1.5rem 1.25rem}
+.row{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;justify-content:space-between;padding:.8rem 0;border-top:1px solid var(--line)}
+.row select{width:auto}
+.list{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.5rem 1rem;margin:.5rem 0 1.75rem}
+.list .row:first-child{border-top:0}
+.muted{color:var(--muted);font-size:.9rem}
+.tag{font-size:.8rem;background:var(--paper);border:1px solid var(--line);border-radius:99px;padding:.1rem .6rem}
+@media (prefers-reduced-motion:no-preference){button{transition:opacity .15s}button:hover{opacity:.88}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,sendPasswordResetEmail,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,doc,setDoc,updateDoc,collection,onSnapshot,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// Configuration du projet Firebase diginova-ac
+const firebaseConfig = {
+  apiKey: "AIzaSyCRpbBbTkdxidWUefKi8gQgSD6Bl4RZJTg",
+  authDomain: "diginova-ac.firebaseapp.com",
+  projectId: "diginova-ac",
+  storageBucket: "diginova-ac.firebasestorage.app",
+  messagingSenderId: "751503969228",
+  appId: "1:751503969228:web:1d545e804ed19040942b69"
+};
+
+const ROLES = {admin:"Administrateur", formateur:"Formateur", apprenant:"Apprenant", comptable:"Comptable"};
+const app = document.getElementById("app");
+const auth = getAuth(initializeApp(firebaseConfig));
+const db = getFirestore();
+let stopProfile = null, stopUsers = null;
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const errText = e => ({
+  "auth/invalid-credential":"E-mail ou mot de passe incorrect.",
+  "auth/email-already-in-use":"Cette adresse e-mail a déjà un compte. Connecte-toi.",
+  "auth/weak-password":"Le mot de passe doit avoir au moins 6 caractères.",
+  "auth/invalid-email":"L’adresse e-mail n’est pas valide.",
+  "auth/too-many-requests":"Trop d’essais. Réessaie dans quelques minutes.",
+  "auth/network-request-failed":"Pas de connexion internet."
+}[e.code] || "Une erreur est survenue : " + e.code);
+
+function showAuth(mode = "login") {
+  const signup = mode === "signup";
+  app.innerHTML = `<div class="auth"><form class="box" id="f">
+    <div class="brand">DIGINOVA <b>ACADÉMIE</b></div>
+    <p class="muted">${signup ? "Demande ton inscription. Un administrateur la validera." : "Connecte-toi à ton espace."}</p>
+    ${signup ? `<label for="n">Nom complet</label><input id="n" required autocomplete="name">` : ""}
+    <label for="e">Adresse e-mail</label><input id="e" type="email" required autocomplete="email">
+    <label for="p">Mot de passe</label><input id="p" type="password" required minlength="6" autocomplete="${signup ? "new-password" : "current-password"}">
+    <button class="main">${signup ? "Envoyer ma demande" : "Se connecter"}</button>
+    <p class="msg" id="m" role="alert"></p>
+    <p style="margin:1rem 0 0"><button type="button" class="link" id="sw">${signup ? "J’ai déjà un compte" : "Je n’ai pas de compte"}</button>
+    ${signup ? "" : `<br><button type="button" class="link" id="fg">Mot de passe oublié</button>`}</p>
+  </form></div>`;
+  const $ = id => document.getElementById(id), m = $("m");
+  $("sw").onclick = () => showAuth(signup ? "login" : "signup");
+  if (!signup) $("fg").onclick = async () => {
+    if (!$("e").value) { m.className = "msg"; m.textContent = "Saisis d’abord ton adresse e-mail."; return; }
+    try { await sendPasswordResetEmail(auth, $("e").value); m.className = "msg ok"; m.textContent = "E-mail de réinitialisation envoyé."; }
+    catch (e) { m.className = "msg"; m.textContent = errText(e); }
+  };
+  $("f").onsubmit = async ev => {
+    ev.preventDefault(); m.className = "msg"; m.textContent = "";
+    try {
+      if (signup) {
+        const c = await createUserWithEmailAndPassword(auth, $("e").value, $("p").value);
+        await setDoc(doc(db, "users", c.user.uid), {name: $("n").value.trim(), email: $("e").value, role: "apprenant", status: "pending", createdAt: serverTimestamp()});
+      } else await signInWithEmailAndPassword(auth, $("e").value, $("p").value);
+    } catch (e) { m.textContent = errText(e); }
+  };
+}
+
+function shell(p, body) {
+  app.innerHTML = `<header><div class="brand">DIGINOVA <b>ACADÉMIE</b></div>
+    <div class="who">${esc(p.name)}<br><span style="opacity:.8">${ROLES[p.role] || p.role}</span> <button id="out" class="small">Quitter</button></div></header>
+    <div class="page">${body}</div>`;
+  document.getElementById("out").onclick = () => signOut(auth);
+}
+
+function showPending(p) {
+  shell(p, `<h2>Demande en cours de validation</h2><p class="muted">Ton inscription a bien été reçue. Tu pourras accéder à ton espace dès qu’un administrateur l’aura validée.</p>`);
+}
+
+function showRoleSpace(p) {
+  const todo = {
+    formateur: "tes groupes, l’envoi de supports et d’exercices, la correction des travaux rendus",
+    apprenant: "tes modules, tes ressources, l’envoi de tes exercices et ton suivi de paiement",
+    comptable: "l’enregistrement des paiements par tranches, les restes à payer et les impayés"
+  }[p.role];
+  shell(p, `<h2>Espace ${ROLES[p.role].toLowerCase()}</h2><p class="muted">Ta connexion fonctionne. Cet espace accueillera : ${todo}. Ces fonctions seront ajoutées aux prochaines étapes.</p>`);
+}
+
+function showAdmin(p) {
+  shell(p, `<h2>Demandes d’inscription</h2><div class="list" id="pend"></div>
+    <h2>Utilisateurs actifs</h2><div class="list" id="act"></div>`);
+  stopUsers = onSnapshot(collection(db, "users"), snap => {
+    const all = snap.docs.map(d => ({id: d.id, ...d.data()}));
+    const pend = all.filter(u => u.status === "pending"), act = all.filter(u => u.status === "active");
+    document.getElementById("pend").innerHTML = pend.length ? pend.map(u => `<div class="row">
+      <div>${esc(u.name)}<br><span class="muted">${esc(u.email)}</span></div>
+      <div><select data-r="${u.id}" aria-label="Rôle de ${esc(u.name)}">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${k === "apprenant" ? "selected" : ""}>${v}</option>`).join("")}</select>
+      <button class="small" data-v="${u.id}">Valider</button></div></div>`).join("") : `<p class="muted">Aucune demande en attente.</p>`;
+    document.getElementById("act").innerHTML = act.map(u => `<div class="row"><div>${esc(u.name)}<br><span class="muted">${esc(u.email)}</span></div><span class="tag">${ROLES[u.role] || esc(u.role)}</span></div>`).join("");
+    document.querySelectorAll("[data-v]").forEach(b => b.onclick = async () => {
+      const role = document.querySelector(`[data-r="${b.dataset.v}"]`).value;
+      b.disabled = true;
+      try { await updateDoc(doc(db, "users", b.dataset.v), {status: "active", role}); } catch (e) { b.disabled = false; alert("Validation impossible : " + e.code); }
+    });
+  });
+}
+
+onAuthStateChanged(auth, user => {
+  stopProfile && stopProfile(); stopUsers && stopUsers(); stopProfile = stopUsers = null;
+  if (!user) return showAuth();
+  app.innerHTML = `<p class="page muted">Chargement…</p>`;
+  stopProfile = onSnapshot(doc(db, "users", user.uid), s => {
+    if (!s.exists()) return;
+    const p = s.data();
+    stopUsers && stopUsers(); stopUsers = null;
+    if (p.status === "pending") showPending(p);
+    else if (p.role === "admin") showAdmin(p);
+    else showRoleSpace(p);
+  }, e => { app.innerHTML = `<p class="page msg">Accès refusé : ${esc(e.code)}</p>`; });
+});
+</script>
+</body>
+</html>
