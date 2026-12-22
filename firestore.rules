@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isActive() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    }
+
+    match /formations/{id} {
+      allow read: if isActive();
+      allow write: if isAdmin();
+    }
+
+    match /ressources/{id} {
+      allow read: if isActive();
+      allow write: if isAdmin();
+    }
+
+    match /groupes/{id} {
+      allow read: if isAdmin() || (isActive() && (request.auth.uid in resource.data.members || resource.data.trainerId == request.auth.uid));
+      allow write: if isAdmin();
+    }
+
+    match /users/{uid} {
+      // Chacun lit son propre profil ; l'administrateur lit tous les profils
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      // Une inscription crée toujours un apprenant en attente de validation
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.role == 'apprenant'
+        && request.resource.data.status == 'pending';
+      // Seul l'administrateur valide et attribue les rôles
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+  }
+}
