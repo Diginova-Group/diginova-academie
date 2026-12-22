@@ -41,7 +41,7 @@ header button{background:#fff;color:var(--ink)}
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,sendPasswordResetEmail,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {getFirestore,doc,setDoc,updateDoc,collection,onSnapshot,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {initializeFirestore,doc,setDoc,updateDoc,collection,onSnapshot,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // Configuration du projet Firebase diginova-ac
 const firebaseConfig = {
@@ -55,9 +55,10 @@ const firebaseConfig = {
 
 const ROLES = {admin:"Administrateur", formateur:"Formateur", apprenant:"Apprenant", comptable:"Comptable"};
 const app = document.getElementById("app");
-const auth = getAuth(initializeApp(firebaseConfig));
-const db = getFirestore();
-let stopProfile = null, stopUsers = null;
+const fbApp = initializeApp(firebaseConfig);
+const auth = getAuth(fbApp);
+const db = initializeFirestore(fbApp, {experimentalAutoDetectLongPolling: true});
+let stopProfile = null, stopUsers = null, missingTimer = null, pendingName = "";
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const errText = e => ({
@@ -93,6 +94,7 @@ function showAuth(mode = "login") {
     ev.preventDefault(); m.className = "msg"; m.textContent = "";
     try {
       if (signup) {
+        pendingName = $("n").value.trim();
         const c = await createUserWithEmailAndPassword(auth, $("e").value, $("p").value);
         await setDoc(doc(db, "users", c.user.uid), {name: $("n").value.trim(), email: $("e").value, role: "apprenant", status: "pending", createdAt: serverTimestamp()});
       } else await signInWithEmailAndPassword(auth, $("e").value, $("p").value);
@@ -139,12 +141,33 @@ function showAdmin(p) {
   });
 }
 
+function showComplete(user) {
+  app.innerHTML = `<div class="auth"><form class="box" id="f">
+    <div class="brand">DIGINOVA <b>ACADÉMIE</b></div>
+    <p class="muted">Ton compte existe, mais ta demande d’inscription n’est pas encore enregistrée. Confirme ton nom pour l’envoyer.</p>
+    <label for="n">Nom complet</label><input id="n" required autocomplete="name" value="${esc(pendingName)}">
+    <button class="main">Envoyer ma demande</button>
+    <p class="msg" id="m" role="alert"></p>
+    <p style="margin:1rem 0 0"><button type="button" class="link" id="out">Se déconnecter</button></p>
+  </form></div>`;
+  const m = document.getElementById("m");
+  document.getElementById("out").onclick = () => signOut(auth);
+  document.getElementById("f").onsubmit = async ev => {
+    ev.preventDefault(); m.className = "msg"; m.textContent = "Envoi en cours…";
+    try {
+      await setDoc(doc(db, "users", user.uid), {name: document.getElementById("n").value.trim(), email: user.email, role: "apprenant", status: "pending", createdAt: serverTimestamp()});
+    } catch (e) { m.textContent = "Enregistrement impossible : " + e.code; }
+  };
+}
+
 onAuthStateChanged(auth, user => {
+  clearTimeout(missingTimer);
   stopProfile && stopProfile(); stopUsers && stopUsers(); stopProfile = stopUsers = null;
   if (!user) return showAuth();
   app.innerHTML = `<p class="page muted">Chargement…</p>`;
   stopProfile = onSnapshot(doc(db, "users", user.uid), s => {
-    if (!s.exists()) return;
+    clearTimeout(missingTimer);
+    if (!s.exists()) { missingTimer = setTimeout(() => showComplete(user), 3000); return; }
     const p = s.data();
     stopUsers && stopUsers(); stopUsers = null;
     if (p.status === "pending") showPending(p);
