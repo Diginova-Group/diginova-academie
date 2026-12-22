@@ -45,6 +45,9 @@ header button{background:#fff;color:var(--ink)}
 .tabs button{background:none;color:var(--muted);border-radius:6px 6px 0 0;padding:.6rem .9rem;white-space:nowrap}
 .tabs button.on{color:var(--ink);box-shadow:inset 0 -3px 0 var(--accent)}
 .row input{width:auto;min-width:0}
+.ass{display:flex;gap:.5rem;width:100%}
+.ass select{flex:1;width:auto;min-width:0}
+a.small{display:inline-block;background:var(--ink);color:#fff;border-radius:6px;padding:.4rem .75rem;text-decoration:none;font-weight:600}
 form.list{padding:.25rem 1rem 1rem}
 @media (prefers-reduced-motion:no-preference){button{transition:opacity .15s}button:hover{opacity:.88}}
 </style>
@@ -54,7 +57,8 @@ form.list{padding:.25rem 1rem 1rem}
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,sendPasswordResetEmail,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {initializeFirestore,doc,setDoc,addDoc,updateDoc,collection,onSnapshot,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {initializeFirestore,doc,setDoc,addDoc,updateDoc,deleteDoc,query,where,collection,onSnapshot,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getStorage,ref,uploadBytesResumable,getDownloadURL,deleteObject} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
 // Configuration du projet Firebase diginova-ac
 const firebaseConfig = {
@@ -73,6 +77,7 @@ const app = document.getElementById("app");
 const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
 const db = initializeFirestore(fbApp, {experimentalAutoDetectLongPolling: true});
+const storage = getStorage(fbApp);
 let stopProfile = null, stopUsers = null, missingTimer = null, pendingName = "";
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -128,7 +133,8 @@ function showPending(p) {
   shell(p, `<h2>Demande en cours de validation</h2><p class="muted">Ton inscription a bien été reçue. Tu pourras accéder à ton espace dès qu’un administrateur l’aura validée.</p>`);
 }
 
-function showRoleSpace(p) {
+function showRoleSpace(p, user) {
+  if (p.role === "apprenant") return showLearner(p, user);
   const todo = {
     formateur: "tes groupes, l’envoi de supports et d’exercices, la correction des travaux rendus",
     apprenant: "tes modules, tes ressources, l’envoi de tes exercices et ton suivi de paiement",
@@ -143,15 +149,15 @@ const who = (S, id) => (S.users.find(u => u.id === id) || {}).name || "—";
 const fail = e => alert("Action impossible : " + e.code);
 
 function showAdmin(p) {
-  let tab = "users"; const S = {users: [], formations: [], groupes: []};
-  shell(p, `<div class="tabs"><button data-t="users">Utilisateurs</button><button data-t="formations">Formations</button><button data-t="groupes">Groupes</button></div><div id="tab"></div>`);
+  let tab = "users"; const S = {users: [], formations: [], groupes: [], ressources: [], me: p};
+  shell(p, `<div class="tabs"><button data-t="users">Utilisateurs</button><button data-t="formations">Formations</button><button data-t="groupes">Groupes</button><button data-t="biblio">Bibliothèque</button></div><div id="tab"></div>`);
   const draw = () => {
     document.querySelectorAll(".tabs button").forEach(b => b.className = b.dataset.t === tab ? "on" : "");
     const el = document.getElementById("tab");
-    ({users: drawUsers, formations: drawFormations, groupes: drawGroupes})[tab](el, S);
+    ({users: drawUsers, formations: drawFormations, groupes: drawGroupes, biblio: drawBiblio})[tab](el, S);
   };
   document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { tab = b.dataset.t; draw(); });
-  const subs = ["users", "formations", "groupes"].map(c => onSnapshot(collection(db, c), snap => {
+  const subs = ["users", "formations", "groupes", "ressources"].map(c => onSnapshot(collection(db, c), snap => {
     S[c] = snap.docs.map(d => ({id: d.id, ...d.data()}));
     if (!["INPUT", "SELECT"].includes(document.activeElement.tagName)) draw();
   }));
@@ -162,11 +168,19 @@ function drawUsers(el, S) {
   const pend = S.users.filter(u => u.status === "pending"), act = S.users.filter(u => u.status === "active");
   el.innerHTML = `<h2>Demandes d’inscription</h2><div class="list">${pend.length ? pend.map(u => `<div class="row">
     <div>${esc(u.name)}<br><span class="muted">${esc(u.email)}</span></div>
-    <div><select data-r="${u.id}" aria-label="Rôle de ${esc(u.name)}">${roleOpts("apprenant")}</select> <button class="small" data-v="${u.id}">Valider</button></div></div>`).join("") : `<p class="muted">Aucune demande en attente.</p>`}</div>
-    <h2>Utilisateurs actifs</h2><div class="list">${act.map(u => `<div class="row"><div>${esc(u.name)}<br><span class="muted">${esc(u.email)}</span></div><span class="tag">${ROLES[u.role] || esc(u.role)}</span></div>`).join("")}</div>`;
+    <div><select data-r="${u.id}" aria-label="Rôle de ${esc(u.name)}">${roleOpts("apprenant")}</select> <button class="small" data-v="${u.id}">Valider</button></div>
+    <div class="ass"><select data-f="${u.id}" aria-label="Formation"><option value="">Formation (pour un apprenant)…</option>${S.formations.map(f => `<option value="${f.id}">${esc(f.title)}</option>`).join("")}</select><select data-m="${u.id}" aria-label="Module"><option value="">Module…</option></select></div></div>`).join("") : `<p class="muted">Aucune demande en attente.</p>`}</div>
+    <h2>Utilisateurs actifs</h2><div class="list">${act.map(u => `<div class="row"><div>${esc(u.name)}<br><span class="muted">${esc(u.email)}</span>${u.formationTitle ? `<br><span class="muted">${esc(u.formationTitle)}${u.module ? " — " + esc(u.module) : ""}</span>` : ""}</div><span class="tag">${ROLES[u.role] || esc(u.role)}</span></div>`).join("")}</div>`;
+  el.querySelectorAll("[data-f]").forEach(s => s.onchange = () => {
+    const fo = S.formations.find(f => f.id === s.value);
+    el.querySelector(`[data-m="${s.dataset.f}"]`).innerHTML = `<option value="">Module…</option>` + ((fo && fo.modules) || []).map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+  });
   el.querySelectorAll("[data-v]").forEach(b => b.onclick = () => {
+    const id = b.dataset.v, role = el.querySelector(`[data-r="${id}"]`).value, fid = el.querySelector(`[data-f="${id}"]`).value;
+    const data = {status: "active", role};
+    if (role === "apprenant" && fid) { data.formationId = fid; data.formationTitle = S.formations.find(f => f.id === fid).title; data.module = el.querySelector(`[data-m="${id}"]`).value; }
     b.disabled = true;
-    updateDoc(doc(db, "users", b.dataset.v), {status: "active", role: el.querySelector(`[data-r="${b.dataset.v}"]`).value}).catch(e => { b.disabled = false; fail(e); });
+    updateDoc(doc(db, "users", id), data).catch(e => { b.disabled = false; fail(e); });
   });
 }
 
@@ -229,6 +243,58 @@ function drawGroupes(el, S) {
   });
 }
 
+const byDate = (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
+const resRow = (r, del) => `<div class="row"><div><strong>${esc(r.title)}</strong> <span class="tag">${esc(r.category)}</span><br><span class="muted">${r.scope === "module" ? esc(r.formationTitle) + " — " + esc(r.module) : esc(r.groupName)}${r.fileName ? "<br>" + esc(r.fileName) : ""}</span></div><div><a class="small" href="${esc(r.url)}" target="_blank" rel="noopener">Ouvrir</a>${del ? ` <button class="small" data-del="${r.id}">Supprimer</button>` : ""}</div></div>`;
+
+function drawBiblio(el, S) {
+  const dest = S.formations.map(f => `<optgroup label="${esc(f.title)}">${(f.modules || []).map(m => `<option value="m:${f.id}:${encodeURIComponent(m)}">Module : ${esc(m)}</option>`).join("")}</optgroup>`).join("") + (S.groupes.length ? `<optgroup label="Groupes">${S.groupes.map(g => `<option value="g:${g.id}">${esc(g.name)}</option>`).join("")}</optgroup>` : "");
+  el.innerHTML = `<h2>Bibliothèque</h2>
+    <form class="list" id="rform"><label for="rt">Titre</label><input id="rt" required placeholder="Ex. Exercice 1 : tableaux Excel">
+    <label for="rc">Type</label><select id="rc"><option>Cours</option><option>Exercice</option><option>Devoir</option><option>Autre</option></select>
+    <label for="rd">Destinataires</label><select id="rd" required><option value="">Choisir un module ou un groupe…</option>${dest}</select>
+    <label for="rfile">Fichier (Word, PDF, audio, vidéo, image)</label><input id="rfile" type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,audio/*,video/*,image/*">
+    <label for="rl">Ou un lien (Drive, YouTube…)</label><input id="rl" type="url" placeholder="https://">
+    <button class="main">Publier</button><p class="msg" id="rp" role="status"></p></form>
+    ${S.ressources.length ? `<div class="list">${[...S.ressources].sort(byDate).map(r => resRow(r, true)).join("")}</div>` : `<p class="muted">Aucune ressource publiée.</p>`}`;
+  el.querySelector("#rform").onsubmit = async ev => {
+    ev.preventDefault();
+    const q = id => el.querySelector(id), rp = q("#rp"), file = q("#rfile").files[0], link = q("#rl").value.trim();
+    rp.className = "msg";
+    if (!file && !link) { rp.textContent = "Choisis un fichier ou colle un lien."; return; }
+    if (link && !/^https?:\/\//i.test(link)) { rp.textContent = "Le lien doit commencer par http ou https."; return; }
+    const [kind, a, b] = q("#rd").value.split(":");
+    const data = {title: q("#rt").value.trim(), category: q("#rc").value, authorName: S.me.name, createdAt: serverTimestamp()};
+    if (kind === "m") Object.assign(data, {scope: "module", formationId: a, formationTitle: S.formations.find(f => f.id === a).title, module: decodeURIComponent(b)});
+    else Object.assign(data, {scope: "groupe", groupId: a, groupName: S.groupes.find(g => g.id === a).name});
+    try {
+      if (file) {
+        const path = `ressources/${Date.now()}-${file.name.replace(/[^\w.-]/g, "_")}`, task = uploadBytesResumable(ref(storage, path), file);
+        await new Promise((ok, ko) => task.on("state_changed", s => { rp.textContent = "Envoi : " + Math.round(100 * s.bytesTransferred / s.totalBytes) + " %"; }, ko, ok));
+        Object.assign(data, {url: await getDownloadURL(task.snapshot.ref), path, fileName: file.name});
+      } else data.url = link;
+      await addDoc(collection(db, "ressources"), data);
+    } catch (e) { rp.textContent = e.code === "storage/unauthorized" ? "Envoi refusé : le stockage n’est pas encore activé ou ses règles ne sont pas publiées." : "Échec : " + e.code; }
+  };
+  el.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    if (!confirm("Supprimer cette ressource ?")) return;
+    const r = S.ressources.find(x => x.id === b.dataset.del);
+    try { if (r.path) await deleteObject(ref(storage, r.path)).catch(() => {}); await deleteDoc(doc(db, "ressources", r.id)); } catch (e) { fail(e); }
+  });
+}
+
+function showLearner(p, user) {
+  const S = {res: [], grp: []};
+  shell(p, `<h2>Mon parcours</h2><div class="list"><div class="row"><span>${p.formationTitle ? esc(p.formationTitle) + (p.module ? " — " + esc(p.module) : "") : "Aucun module attribué pour l’instant."}</span></div></div><h2>Ressources</h2><div id="res"></div>`);
+  const draw = () => {
+    const ids = S.grp.map(g => g.id);
+    const mine = S.res.filter(r => r.scope === "module" ? (r.formationId === p.formationId && r.module === p.module) : ids.includes(r.groupId)).sort(byDate);
+    document.getElementById("res").innerHTML = mine.length ? `<div class="list">${mine.map(r => resRow(r, false)).join("")}</div>` : `<p class="muted">Aucune ressource pour le moment.</p>`;
+  };
+  const u1 = onSnapshot(collection(db, "ressources"), s => { S.res = s.docs.map(d => ({id: d.id, ...d.data()})); draw(); });
+  const u2 = onSnapshot(query(collection(db, "groupes"), where("members", "array-contains", user.uid)), s => { S.grp = s.docs.map(d => ({id: d.id, ...d.data()})); draw(); });
+  stopUsers = () => { u1(); u2(); };
+}
+
 function showComplete(user) {
   app.innerHTML = `<div class="auth"><form class="box" id="f">
     <img class="logo" src="${LOGO}" alt="DIGINOVA ACADÉMIE">
@@ -260,7 +326,7 @@ onAuthStateChanged(auth, user => {
     stopUsers && stopUsers(); stopUsers = null;
     if (p.status === "pending") showPending(p);
     else if (p.role === "admin") showAdmin(p);
-    else showRoleSpace(p);
+    else showRoleSpace(p, user);
   }, e => { app.innerHTML = `<p class="page msg">Accès refusé : ${esc(e.code)}</p>`; });
 });
 </script>
